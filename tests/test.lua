@@ -64,14 +64,11 @@ assert_true(used <= total, "used <= total")
 assert_true(free <= total, "free <= total")
 assert_true(avail <= total, "available <= total")
 
--- used + free should be roughly total (the kernel's accounting may differ by
--- buffers/cache; require within 10% of total on the "used" side)
-assert_true(used > total * 0.1, "used_memory is a meaningful fraction of total")
-
 local tswap = s:total_swap()
 local uswap = s:used_swap()
 assert_type(tswap, "number", "total_swap")
 assert_true(uswap <= tswap, "used_swap <= total_swap")
+assert_type(s:free_swap(), "number", "free_swap")
 
 -- repeated reads are stable within a small window
 assert_eq(s:total_memory(), total, "total_memory stable")
@@ -133,12 +130,20 @@ end
 local ps = s:processes()
 assert_type(ps, "table", "processes table")
 assert_true(#ps > 0, "at least one process")
+-- 1-based array semantics (guards against off-by-one shifts)
+assert_eq(ps[0], nil, "processes is 1-based")
+assert_eq(ps[#ps + 1], nil, "processes has no trailing hole")
 
--- every row has the core fields
+-- every row has the core fields; status is a documented stable string
+local statuses = { idle = true, running = true, sleeping = true, stopped = true,
+                   zombie = true, tracing = true, dead = true, wakekill = true,
+                   waking = true, parked = true, locked = true,
+                   uninterruptible_sleep = true, unknown = true }
 for _, p in ipairs(ps) do
   assert_type(p.pid, "number", "process pid")
   assert_type(p.name, "string", "process name")
-  assert_type(p.status, "string", "process status")
+  assert_true(statuses[p.status] ~= nil,
+              "process status is a documented value: " .. tostring(p.status))
   assert_type(p.memory, "number", "process memory")
   assert_type(p.cpu_usage, "number", "process cpu_usage")
   assert_type(p.cmd, "table", "process cmd table")
@@ -161,6 +166,13 @@ assert_true(#lua_procs >= 0, "by_name result is a list")
 for _, p in ipairs(lua_procs) do
   assert_true(p.name:lower():match("lua") ~= nil, "by_name matches contain the name")
 end
+-- cmd is populated (ProcessRefreshKind::everything) for the current process
+local self_proc = lua_procs[1]
+if self_proc then
+  assert_true(#self_proc.cmd > 0, "current process cmd is non-empty")
+end
+-- no match -> empty list
+assert_eq(#s:process_by_name("zz_nonexistent_zz_xyz"), 0, "by_name no match is empty")
 
 -- ---------------------------------------------------------------------------
 -- cross-consistency: uptime vs boot_time

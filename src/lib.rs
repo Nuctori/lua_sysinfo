@@ -11,7 +11,7 @@
 
 use mlua::prelude::*;
 use std::ffi::OsStr;
-use sysinfo::{Disks, Networks, ProcessesToUpdate, System};
+use sysinfo::{Disks, Networks, ProcessesToUpdate, ProcessRefreshKind, System};
 
 struct LuaSysInfo {
     sys: System,
@@ -109,7 +109,11 @@ impl mlua::UserData for LuaSysInfo {
         // -- processes ------------------------------------------------------
 
         methods.add_method_mut("processes", |lua, this, ()| {
-            this.sys.refresh_processes(ProcessesToUpdate::All, true);
+            this.sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::everything(),
+            );
             let processes = this.sys.processes();
             let arr = lua.create_table_with_capacity(processes.len(), 0)?;
             for (i, (_, p)) in processes.iter().enumerate() {
@@ -118,14 +122,22 @@ impl mlua::UserData for LuaSysInfo {
             Ok(arr)
         });
         methods.add_method_mut("process_by_pid", |lua, this, pid: u32| {
-            this.sys.refresh_processes(ProcessesToUpdate::All, true);
+            this.sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::everything(),
+            );
             match this.sys.process(sysinfo::Pid::from_u32(pid)) {
                 Some(p) => Ok(Some(process_row(lua, p)?)),
                 None => Ok(None),
             }
         });
         methods.add_method_mut("process_by_name", |lua, this, name: String| {
-            this.sys.refresh_processes(ProcessesToUpdate::All, true);
+            this.sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::everything(),
+            );
             let matches: Vec<_> = this.sys.processes_by_name(OsStr::new(&name)).collect();
             let arr = lua.create_table_with_capacity(matches.len(), 0)?;
             for (i, p) in matches.iter().enumerate() {
@@ -203,12 +215,15 @@ fn lua_sysinfo(lua: &Lua) -> LuaResult<LuaTable> {
     static_info!("os_version", System::os_version().unwrap_or_default());
     static_info!("kernel_version", System::kernel_version().unwrap_or_default());
     static_info!("hostname", System::host_name().unwrap_or_default());
-    static_info!("uptime", System::uptime());
     static_info!("boot_time", System::boot_time());
     static_info!("cpu_arch", System::cpu_arch());
     static_info!("physical_core_count", System::physical_core_count());
 
-    // load average as {1min, 5min, 15min} (empty on unsupported platforms)
+    // uptime must be live per call, not frozen at require() time
+    let uptime = lua.create_function(|_, ()| Ok(System::uptime()))?;
+    exports.set("uptime", uptime)?;
+
+    // load average as {1min, 5min, 15min} (zeros on unsupported platforms)
     let load_average = lua.create_function(|lua, ()| {
         let arr = lua.create_table()?;
         let la = System::load_average();
