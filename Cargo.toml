@@ -1,0 +1,20 @@
+[package]
+name = "lua_sysinfo"
+version = "0.1.0"
+edition = "2021"
+description = "Lua bindings for sysinfo (cross-platform system information)"
+license = "MIT"
+repository = "https://github.com/Nuctori/lua_sysinfo"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mlua = { version = "0.12", features = ["lua54", "module"] }
+sysinfo = "0.36"
+
+[dev-dependencies]
+libloading = "0.8"
+
+[build-dependencies]
+pkg-config = "0.3"

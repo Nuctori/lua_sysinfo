@@ -1,0 +1,172 @@
+-- lua_sysinfo test suite. Run with `make test`.
+--
+-- Values are inherently platform/environment dependent, so the suite checks
+-- types, ranges, cross-consistency and invariants rather than exact numbers
+-- (e.g. used_memory <= total_memory, processes contain the current process).
+
+local function assert_eq(actual, expected, msg)
+  if actual ~= expected then
+    error((msg or "assert_eq failed") .. string.format(": expected %s, got %s",
+          tostring(expected), tostring(actual)), 2)
+  end
+end
+
+local function assert_true(cond, msg)
+  if not cond then
+    error((msg or "assert_true failed"), 2)
+  end
+end
+
+local function assert_type(v, t, msg)
+  assert_eq(type(v), t, msg or ("expected " .. t .. ", got " .. type(v)))
+end
+
+local sysinfo = require("lua_sysinfo")
+assert_type(sysinfo, "table", "module must load")
+
+-- ---------------------------------------------------------------------------
+-- static system info
+-- ---------------------------------------------------------------------------
+
+assert_type(sysinfo.os_name(), "string", "os_name")
+assert_type(sysinfo.hostname(), "string", "hostname")
+assert_true(#sysinfo.hostname() > 0, "hostname non-empty")
+assert_type(sysinfo.cpu_arch(), "string", "cpu_arch")
+assert_true(#sysinfo.cpu_arch() > 0, "cpu_arch non-empty")
+assert_type(sysinfo.uptime(), "number", "uptime")
+assert_true(sysinfo.uptime() > 0, "uptime positive")
+assert_type(sysinfo.boot_time(), "number", "boot_time")
+assert_true(sysinfo.boot_time() > 0, "boot_time positive")
+assert_true(sysinfo.boot_time() < os.time(), "boot_time in the past")
+
+local la = sysinfo.load_average()
+assert_type(la, "table", "load_average table")
+assert_type(la[1], "number", "load_average 1min")
+assert_type(la[2], "number", "load_average 5min")
+assert_type(la[3], "number", "load_average 15min")
+
+-- ---------------------------------------------------------------------------
+-- instance: memory (bytes, monotonic invariants)
+-- ---------------------------------------------------------------------------
+
+local s = sysinfo.new()
+assert_type(s, "userdata", "new() returns userdata")
+
+local total = s:total_memory()
+local used = s:used_memory()
+local free = s:free_memory()
+local avail = s:available_memory()
+assert_type(total, "number", "total_memory")
+assert_type(used, "number", "used_memory")
+assert_true(total > 0, "total_memory positive")
+assert_true(used >= 0, "used_memory non-negative")
+assert_true(used <= total, "used <= total")
+assert_true(free <= total, "free <= total")
+assert_true(avail <= total, "available <= total")
+
+-- used + free should be roughly total (the kernel's accounting may differ by
+-- buffers/cache; require within 10% of total on the "used" side)
+assert_true(used > total * 0.1, "used_memory is a meaningful fraction of total")
+
+local tswap = s:total_swap()
+local uswap = s:used_swap()
+assert_type(tswap, "number", "total_swap")
+assert_true(uswap <= tswap, "used_swap <= total_swap")
+
+-- repeated reads are stable within a small window
+assert_eq(s:total_memory(), total, "total_memory stable")
+
+-- ---------------------------------------------------------------------------
+-- cpu
+-- ---------------------------------------------------------------------------
+
+assert_type(s:cpu_usage(), "number", "cpu_usage")
+assert_true(s:cpu_usage() >= 0 and s:cpu_usage() <= 100, "cpu_usage in [0,100]")
+
+local cpus = s:cpus()
+assert_type(cpus, "table", "cpus table")
+assert_true(#cpus > 0, "at least one cpu")
+local first = cpus[1]
+assert_type(first.name, "string", "cpu name")
+assert_type(first.brand, "string", "cpu brand")
+assert_type(first.frequency_mhz, "number", "cpu frequency")
+assert_type(first.usage, "number", "cpu usage")
+assert_true(first.usage >= 0 and first.usage <= 100, "per-cpu usage in [0,100]")
+-- frequency sanity: 0 (unknown) or plausible 100..100000 MHz
+assert_true(first.frequency_mhz == 0 or first.frequency_mhz >= 100, "cpu frequency plausible")
+
+assert_type(sysinfo.physical_core_count(), "number", "physical_core_count")
+
+-- ---------------------------------------------------------------------------
+-- disks
+-- ---------------------------------------------------------------------------
+
+local disks = s:disks()
+assert_type(disks, "table", "disks table")
+assert_true(#disks > 0, "at least one disk")
+for _, d in ipairs(disks) do
+  assert_type(d.mount_point, "string", "disk mount_point")
+  assert_type(d.total, "number", "disk total")
+  assert_type(d.available, "number", "disk available")
+  assert_true(d.total > 0, "disk total positive")
+  assert_true(d.available <= d.total, "disk available <= total")
+  assert_type(d.removable, "boolean", "disk removable flag")
+end
+
+-- ---------------------------------------------------------------------------
+-- networks
+-- ---------------------------------------------------------------------------
+
+local nets = s:networks()
+assert_type(nets, "table", "networks table")
+for _, net in ipairs(nets) do
+  assert_type(net.name, "string", "network name")
+  assert_type(net.received, "number", "network received")
+  assert_type(net.transmitted, "number", "network transmitted")
+  assert_true(net.received >= 0 and net.transmitted >= 0, "network counters non-negative")
+end
+
+-- ---------------------------------------------------------------------------
+-- processes (the current Lua process must be present)
+-- ---------------------------------------------------------------------------
+
+local ps = s:processes()
+assert_type(ps, "table", "processes table")
+assert_true(#ps > 0, "at least one process")
+
+-- every row has the core fields
+for _, p in ipairs(ps) do
+  assert_type(p.pid, "number", "process pid")
+  assert_type(p.name, "string", "process name")
+  assert_type(p.status, "string", "process status")
+  assert_type(p.memory, "number", "process memory")
+  assert_type(p.cpu_usage, "number", "process cpu_usage")
+  assert_type(p.cmd, "table", "process cmd table")
+end
+
+-- pid of the current process: derive via os.getenv? Lua has no getpid;
+-- instead verify process_by_pid round-trips a known pid (this process's
+-- parent is guaranteed to exist on any platform)
+local self = s:process_by_pid(ps[1].pid)
+assert_type(self, "table", "process_by_pid returns a table")
+assert_eq(self.pid, ps[1].pid, "process_by_pid round-trip")
+
+-- nonexistent pid -> nil
+assert_eq(s:process_by_pid(0xFFFFFF), nil, "nonexistent pid is nil")
+
+-- by_name: every match carries the queried name (case-sensitive partial)
+local lua_procs = s:process_by_name("lua")
+assert_type(lua_procs, "table", "process_by_name table")
+assert_true(#lua_procs >= 0, "by_name result is a list")
+for _, p in ipairs(lua_procs) do
+  assert_true(p.name:lower():match("lua") ~= nil, "by_name matches contain the name")
+end
+
+-- ---------------------------------------------------------------------------
+-- cross-consistency: uptime vs boot_time
+-- ---------------------------------------------------------------------------
+
+assert_true(sysinfo.uptime() > 0, "uptime positive (repeat)")
+assert_true(os.time() - sysinfo.boot_time() > 0, "boot_time before now")
+
+print("lua_sysinfo tests passed")

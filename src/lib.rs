@@ -1,0 +1,223 @@
+//! `lua_sysinfo` — Lua bindings for [sysinfo](https://github.com/GuillaumeGomez/sysinfo),
+//! a cross-platform system information library.
+//!
+//! Module mode: links the host Lua (never vendored), so the module can be
+//! `require`d from any Lua 5.4 process. Errors carry a `lua_sysinfo:` prefix.
+//!
+//! Refresh semantics: memory/CPU queries refresh on every call (cheap);
+//! process queries refresh on every call too but that is O(#processes) file
+//! I/O — call `processes()`/`process_by_name()` sparingly (>=1s intervals).
+//! Disks/networks are re-enumerated per call (no persistent state).
+
+use mlua::prelude::*;
+use std::ffi::OsStr;
+use sysinfo::{Disks, Networks, ProcessesToUpdate, System};
+
+struct LuaSysInfo {
+    sys: System,
+}
+
+impl mlua::UserData for LuaSysInfo {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        // -- memory ---------------------------------------------------------
+
+        methods.add_method_mut("total_memory", |_, this, ()| {
+            this.sys.refresh_memory();
+            Ok(this.sys.total_memory())
+        });
+        methods.add_method_mut("used_memory", |_, this, ()| {
+            this.sys.refresh_memory();
+            Ok(this.sys.used_memory())
+        });
+        methods.add_method_mut("free_memory", |_, this, ()| {
+            this.sys.refresh_memory();
+            Ok(this.sys.free_memory())
+        });
+        methods.add_method_mut("available_memory", |_, this, ()| {
+            this.sys.refresh_memory();
+            Ok(this.sys.available_memory())
+        });
+        methods.add_method_mut("total_swap", |_, this, ()| {
+            this.sys.refresh_memory();
+            Ok(this.sys.total_swap())
+        });
+        methods.add_method_mut("used_swap", |_, this, ()| {
+            this.sys.refresh_memory();
+            Ok(this.sys.used_swap())
+        });
+        methods.add_method_mut("free_swap", |_, this, ()| {
+            this.sys.refresh_memory();
+            Ok(this.sys.free_swap())
+        });
+
+        // -- cpu ------------------------------------------------------------
+
+        methods.add_method_mut("cpu_usage", |_, this, ()| {
+            this.sys.refresh_cpu_usage();
+            Ok(this.sys.global_cpu_usage() as f64)
+        });
+        methods.add_method_mut("cpus", |lua, this, ()| {
+            this.sys.refresh_cpu_usage();
+            let cpus = this.sys.cpus();
+            let arr = lua.create_table_with_capacity(cpus.len() as usize, 0)?;
+            for (i, cpu) in cpus.iter().enumerate() {
+                let row = lua.create_table()?;
+                row.set("name", cpu.name())?;
+                row.set("brand", cpu.brand())?;
+                row.set("frequency_mhz", cpu.frequency())?;
+                row.set("usage", cpu.cpu_usage() as f64)?;
+                arr.set(i + 1, row)?;
+            }
+            Ok(arr)
+        });
+
+        // -- disks ----------------------------------------------------------
+
+        methods.add_method("disks", |lua, _, ()| {
+            let disks = Disks::new_with_refreshed_list();
+            let arr = lua.create_table_with_capacity(disks.list().len(), 0)?;
+            for (i, disk) in disks.list().iter().enumerate() {
+                let row = lua.create_table()?;
+                row.set("name", disk.name().to_string_lossy().into_owned())?;
+                row.set("mount_point", disk.mount_point().to_string_lossy().into_owned())?;
+                row.set("file_system", disk.file_system().to_string_lossy().into_owned())?;
+                row.set("total", disk.total_space())?;
+                row.set("available", disk.available_space())?;
+                row.set("removable", disk.is_removable())?;
+                arr.set(i + 1, row)?;
+            }
+            Ok(arr)
+        });
+
+        // -- networks -------------------------------------------------------
+
+        methods.add_method("networks", |lua, _, ()| {
+            let networks = Networks::new_with_refreshed_list();
+            let arr = lua.create_table_with_capacity(networks.list().len(), 0)?;
+            for (i, (name, net)) in networks.list().iter().enumerate() {
+                let row = lua.create_table()?;
+                row.set("name", name.as_str())?;
+                row.set("received", net.received())?;
+                row.set("transmitted", net.transmitted())?;
+                row.set("total_received", net.total_received())?;
+                row.set("total_transmitted", net.total_transmitted())?;
+                arr.set(i + 1, row)?;
+            }
+            Ok(arr)
+        });
+
+        // -- processes ------------------------------------------------------
+
+        methods.add_method_mut("processes", |lua, this, ()| {
+            this.sys.refresh_processes(ProcessesToUpdate::All, true);
+            let processes = this.sys.processes();
+            let arr = lua.create_table_with_capacity(processes.len(), 0)?;
+            for (i, (_, p)) in processes.iter().enumerate() {
+                arr.set(i + 1, process_row(lua, p)?)?;
+            }
+            Ok(arr)
+        });
+        methods.add_method_mut("process_by_pid", |lua, this, pid: u32| {
+            this.sys.refresh_processes(ProcessesToUpdate::All, true);
+            match this.sys.process(sysinfo::Pid::from_u32(pid)) {
+                Some(p) => Ok(Some(process_row(lua, p)?)),
+                None => Ok(None),
+            }
+        });
+        methods.add_method_mut("process_by_name", |lua, this, name: String| {
+            this.sys.refresh_processes(ProcessesToUpdate::All, true);
+            let matches: Vec<_> = this.sys.processes_by_name(OsStr::new(&name)).collect();
+            let arr = lua.create_table_with_capacity(matches.len(), 0)?;
+            for (i, p) in matches.iter().enumerate() {
+                arr.set(i + 1, process_row(lua, p)?)?;
+            }
+            Ok(arr)
+        });
+    }
+}
+
+/// Converts a sysinfo Process into a Lua table.
+fn process_row(lua: &Lua, p: &sysinfo::Process) -> LuaResult<LuaTable> {
+    let row = lua.create_table()?;
+    row.set("pid", p.pid().as_u32())?;
+    row.set("name", p.name().to_string_lossy().into_owned())?;
+    row.set("memory", p.memory())?;
+    row.set("virtual_memory", p.virtual_memory())?;
+    row.set("cpu_usage", p.cpu_usage() as f64)?;
+    row.set("status", process_status(p.status()))?;
+    if let Some(exe) = p.exe() {
+        row.set("exe", exe.to_string_lossy().into_owned())?;
+    }
+    let cmd = p.cmd();
+    let t = lua.create_table_with_capacity(cmd.len(), 0)?;
+    for (i, arg) in cmd.iter().enumerate() {
+        t.set(i + 1, arg.to_string_lossy().into_owned())?;
+    }
+    row.set("cmd", t)?;
+    Ok(row)
+}
+
+/// Maps a sysinfo ProcessStatus to a stable lowercase string.
+fn process_status(status: sysinfo::ProcessStatus) -> &'static str {
+    use sysinfo::ProcessStatus;
+    match status {
+        ProcessStatus::Idle => "idle",
+        ProcessStatus::Run => "running",
+        ProcessStatus::Sleep => "sleeping",
+        ProcessStatus::Stop => "stopped",
+        ProcessStatus::Zombie => "zombie",
+        ProcessStatus::Tracing => "tracing",
+        ProcessStatus::Dead => "dead",
+        ProcessStatus::Wakekill => "wakekill",
+        ProcessStatus::Waking => "waking",
+        ProcessStatus::Parked => "parked",
+        ProcessStatus::LockBlocked => "locked",
+        ProcessStatus::UninterruptibleDiskSleep => "uninterruptible_sleep",
+        _ => "unknown",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// module entry
+// ---------------------------------------------------------------------------
+
+#[mlua::lua_module]
+fn lua_sysinfo(lua: &Lua) -> LuaResult<LuaTable> {
+    let exports = lua.create_table()?;
+
+    // instance constructor
+    let new = lua.create_function(|lua, ()| {
+        lua.create_userdata(LuaSysInfo { sys: System::new() })
+    })?;
+    exports.set("new", new)?;
+
+    // -- static system info (no instance needed) ----------------------------
+
+    macro_rules! static_info {
+        ($name:literal, $f:expr) => {
+            let v = lua.create_function(move |_, ()| Ok($f))?;
+            exports.set($name, v)?;
+        };
+    }
+    static_info!("os_name", System::name().unwrap_or_default());
+    static_info!("os_version", System::os_version().unwrap_or_default());
+    static_info!("kernel_version", System::kernel_version().unwrap_or_default());
+    static_info!("hostname", System::host_name().unwrap_or_default());
+    static_info!("uptime", System::uptime());
+    static_info!("boot_time", System::boot_time());
+    static_info!("cpu_arch", System::cpu_arch());
+    static_info!("physical_core_count", System::physical_core_count());
+
+    // load average as {1min, 5min, 15min} (empty on unsupported platforms)
+    let load_average = lua.create_function(|lua, ()| {
+        let arr = lua.create_table()?;
+        let la = System::load_average();
+        arr.set(1, la.one)?;
+        arr.set(2, la.five)?;
+        arr.set(3, la.fifteen)?;
+        Ok(arr)
+    })?;
+    exports.set("load_average", load_average)?;
+
+    Ok(exports)
+}
