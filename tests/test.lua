@@ -152,14 +152,16 @@ for _, p in ipairs(ps) do
   assert_type(p.cmd, "table", "process cmd table")
 end
 
--- pid of the current process: derive via os.getenv? Lua has no getpid;
--- instead verify process_by_pid round-trips a known pid (this process's
--- parent is guaranteed to exist on any platform)
-local self = s:process_by_pid(ps[1].pid)
-assert_type(self, "table", "process_by_pid returns a table")
-assert_eq(self.pid, ps[1].pid, "process_by_pid round-trip")
+-- pid round-trip against a stable target: the current process found via
+-- by_name (it cannot exit mid-test; ps[1] is an arbitrary process and
+-- could exit between queries)
+if self_proc then
+  local round = s:process_by_pid(self_proc.pid)
+  assert_type(round, "table", "process_by_pid returns a table")
+  assert_eq(round.pid, self_proc.pid, "process_by_pid round-trip")
+end
 
--- nonexistent pid -> nil
+-- nonexistent pid -> nil (0xFFFFFF is above any real pid on all platforms)
 assert_eq(s:process_by_pid(0xFFFFFF), nil, "nonexistent pid is nil")
 
 -- by_name: every match carries the queried name (case-sensitive partial)

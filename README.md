@@ -66,9 +66,16 @@ s:process_by_name(name)       -- partial-match list
 - **Processes**: refreshed on every call — **O(#processes) file I/O**. Call
   `processes()`/`process_by_name()` at ≥1s intervals in monitoring loops;
   prefer `process_by_pid` for single lookups.
-- **Disks / networks**: no persistent state — re-enumerated per call.
+- **Disks**: re-enumerated per call (no persistent state).
+- **Network counters**: kept across calls on the instance — `received`/
+  `transmitted` are deltas since the previous `networks()` call (0 on the
+  first call); `total_*` are cumulative.
 - `cpu_usage()` returns 100 on the *first* call after process start (no prior
   sample for a delta) — a known sysinfo behavior; ignore the first reading.
+  Process `cpu_usage` is similarly 0 on first query (no baseline), and is
+  normalized to [0, 100] (sysinfo reports up to num_cpus × 100 on Linux).
+- `pid` is a positive integer (≤ 2^31−1 on Unix); `cpu frequency_mhz` may be
+  0 on platforms that don't expose it (ARM/WSL2/containers).
 
 ## Performance
 

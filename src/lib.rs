@@ -2,12 +2,12 @@
 //! a cross-platform system information library.
 //!
 //! Module mode: links the host Lua (never vendored), so the module can be
-//! `require`d from any Lua 5.4 process. Errors carry a `lua_sysinfo:` prefix.
+//! `require`d from any Lua 5.4 process.
 //!
 //! Refresh semantics: memory/CPU queries refresh on every call (cheap);
 //! process queries refresh on every call too but that is O(#processes) file
 //! I/O — call `processes()`/`process_by_name()` sparingly (>=1s intervals).
-//! Disks/networks are re-enumerated per call (no persistent state).
+//! Network counters are kept across calls so deltas are meaningful.
 
 use mlua::prelude::*;
 use std::ffi::OsStr;
@@ -15,6 +15,7 @@ use sysinfo::{Disks, Networks, ProcessesToUpdate, ProcessRefreshKind, System};
 
 struct LuaSysInfo {
     sys: System,
+    networks: Networks,
 }
 
 impl mlua::UserData for LuaSysInfo {
@@ -59,7 +60,7 @@ impl mlua::UserData for LuaSysInfo {
         methods.add_method_mut("cpus", |lua, this, ()| {
             this.sys.refresh_cpu_usage();
             let cpus = this.sys.cpus();
-            let arr = lua.create_table_with_capacity(cpus.len() as usize, 0)?;
+            let arr = lua.create_table_with_capacity(cpus.len(), 0)?;
             for (i, cpu) in cpus.iter().enumerate() {
                 let row = lua.create_table()?;
                 row.set("name", cpu.name())?;
@@ -91,10 +92,12 @@ impl mlua::UserData for LuaSysInfo {
 
         // -- networks -------------------------------------------------------
 
-        methods.add_method("networks", |lua, _, ()| {
-            let networks = Networks::new_with_refreshed_list();
-            let arr = lua.create_table_with_capacity(networks.list().len(), 0)?;
-            for (i, (name, net)) in networks.list().iter().enumerate() {
+        methods.add_method_mut("networks", |lua, this, ()| {
+            // refresh(true) recomputes deltas against the previous sample,
+            // so `received`/`transmitted` are meaningful per-call throughput.
+            this.networks.refresh(true);
+            let arr = lua.create_table_with_capacity(this.networks.list().len(), 0)?;
+            for (i, (name, net)) in this.networks.list().iter().enumerate() {
                 let row = lua.create_table()?;
                 row.set("name", name.as_str())?;
                 row.set("received", net.received())?;
@@ -112,12 +115,17 @@ impl mlua::UserData for LuaSysInfo {
             this.sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,
-                ProcessRefreshKind::everything(),
+                ProcessRefreshKind::nothing()
+                    .with_cpu()
+                    .with_memory()
+                    .with_cmd(sysinfo::UpdateKind::Always)
+                    .with_exe(sysinfo::UpdateKind::Always),
             );
             let processes = this.sys.processes();
+            let num_cpus = this.sys.cpus().len();
             let arr = lua.create_table_with_capacity(processes.len(), 0)?;
             for (i, (_, p)) in processes.iter().enumerate() {
-                arr.set(i + 1, process_row(lua, p)?)?;
+                arr.set(i + 1, process_row(lua, p, num_cpus)?)?;
             }
             Ok(arr)
         });
@@ -125,10 +133,15 @@ impl mlua::UserData for LuaSysInfo {
             this.sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,
-                ProcessRefreshKind::everything(),
+                ProcessRefreshKind::nothing()
+                    .with_cpu()
+                    .with_memory()
+                    .with_cmd(sysinfo::UpdateKind::Always)
+                    .with_exe(sysinfo::UpdateKind::Always),
             );
+            let num_cpus = this.sys.cpus().len();
             match this.sys.process(sysinfo::Pid::from_u32(pid)) {
-                Some(p) => Ok(Some(process_row(lua, p)?)),
+                Some(p) => Ok(Some(process_row(lua, p, num_cpus)?)),
                 None => Ok(None),
             }
         });
@@ -136,26 +149,37 @@ impl mlua::UserData for LuaSysInfo {
             this.sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,
-                ProcessRefreshKind::everything(),
+                ProcessRefreshKind::nothing()
+                    .with_cpu()
+                    .with_memory()
+                    .with_cmd(sysinfo::UpdateKind::Always)
+                    .with_exe(sysinfo::UpdateKind::Always),
             );
             let matches: Vec<_> = this.sys.processes_by_name(OsStr::new(&name)).collect();
+            let num_cpus = this.sys.cpus().len();
             let arr = lua.create_table_with_capacity(matches.len(), 0)?;
             for (i, p) in matches.iter().enumerate() {
-                arr.set(i + 1, process_row(lua, p)?)?;
+                arr.set(i + 1, process_row(lua, p, num_cpus)?)?;
             }
             Ok(arr)
         });
     }
 }
 
-/// Converts a sysinfo Process into a Lua table.
-fn process_row(lua: &Lua, p: &sysinfo::Process) -> LuaResult<LuaTable> {
+/// Converts a sysinfo Process into a Lua table. `num_cpus` normalizes the
+/// process cpu_usage (sysinfo reports up to num_cpus*100 on Linux) into [0,100].
+fn process_row(lua: &Lua, p: &sysinfo::Process, num_cpus: usize) -> LuaResult<LuaTable> {
     let row = lua.create_table()?;
     row.set("pid", p.pid().as_u32())?;
     row.set("name", p.name().to_string_lossy().into_owned())?;
     row.set("memory", p.memory())?;
     row.set("virtual_memory", p.virtual_memory())?;
-    row.set("cpu_usage", p.cpu_usage() as f64)?;
+    let usage = if num_cpus > 0 {
+        (p.cpu_usage() / num_cpus as f32).clamp(0.0, 100.0) as f64
+    } else {
+        0.0
+    };
+    row.set("cpu_usage", usage)?;
     row.set("status", process_status(p.status()))?;
     if let Some(exe) = p.exe() {
         row.set("exe", exe.to_string_lossy().into_owned())?;
@@ -199,7 +223,10 @@ fn lua_sysinfo(lua: &Lua) -> LuaResult<LuaTable> {
 
     // instance constructor
     let new = lua.create_function(|lua, ()| {
-        lua.create_userdata(LuaSysInfo { sys: System::new() })
+        lua.create_userdata(LuaSysInfo {
+            sys: System::new(),
+            networks: Networks::new_with_refreshed_list(),
+        })
     })?;
     exports.set("new", new)?;
 

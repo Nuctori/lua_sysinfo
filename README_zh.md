@@ -61,8 +61,10 @@ s:process_by_name(name)       -- 按名部分匹配列表
 
 - **内存 / CPU**：每次调用刷新——开销小（单文件/单 syscall）。
 - **进程**：每次调用刷新——**O(进程数) 文件 IO**。监控循环里 `processes()`/`process_by_name()` 建议 ≥1 秒间隔；单查用 `process_by_pid`。
-- **磁盘 / 网络**：无持久状态——每次重新枚举。
-- `cpu_usage()` 进程启动后**首次调用返回 100**（无前值算差值）——sysinfo 已知行为，首读忽略。
+- **磁盘**：每次重新枚举（无持久状态）。
+- **网络计数器**：实例上跨调用保持——`received`/`transmitted` 是距上次 `networks()` 调用的增量（首次调用为 0）；`total_*` 是累计值。
+- `cpu_usage()` 进程启动后**首次调用返回 100**（无前值算差值）——sysinfo 已知行为，首读忽略。进程 `cpu_usage` 同理首次查询为 0（无基线），且已归一化到 [0, 100]（sysinfo 在 Linux 上报告上限为 核数×100）。
+- `pid` 是正整数（Unix 上 ≤ 2^31−1）；`cpu frequency_mhz` 在部分平台可能为 0（ARM/WSL2/容器）。
 
 ## 性能
 
