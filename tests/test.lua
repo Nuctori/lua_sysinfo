@@ -83,6 +83,7 @@ assert_true(s:cpu_usage() >= 0 and s:cpu_usage() <= 100, "cpu_usage in [0,100]")
 local cpus = s:cpus()
 assert_type(cpus, "table", "cpus table")
 assert_true(#cpus > 0, "at least one cpu")
+assert_eq(cpus[0], nil, "cpus is 1-based")
 local first = cpus[1]
 assert_type(first.name, "string", "cpu name")
 assert_type(first.brand, "string", "cpu brand")
@@ -101,6 +102,7 @@ assert_type(sysinfo.physical_core_count(), "number", "physical_core_count")
 local disks = s:disks()
 assert_type(disks, "table", "disks table")
 assert_true(#disks > 0, "at least one disk")
+assert_eq(disks[0], nil, "disks is 1-based")
 for _, d in ipairs(disks) do
   assert_type(d.mount_point, "string", "disk mount_point")
   assert_type(d.total, "number", "disk total")
@@ -116,6 +118,7 @@ end
 
 local nets = s:networks()
 assert_type(nets, "table", "networks table")
+assert_eq(nets[0], nil, "networks is 1-based")
 for _, net in ipairs(nets) do
   assert_type(net.name, "string", "network name")
   assert_type(net.received, "number", "network received")
