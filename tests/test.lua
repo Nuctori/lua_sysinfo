@@ -165,6 +165,7 @@ assert_eq(s:process_by_pid(0xFFFFFF), nil, "nonexistent pid is nil")
 -- by_name: every match carries the queried name (case-sensitive partial)
 local lua_procs = s:process_by_name("lua")
 assert_type(lua_procs, "table", "process_by_name table")
+assert_eq(lua_procs[0], nil, "by_name is 1-based")
 assert_true(#lua_procs >= 0, "by_name result is a list")
 for _, p in ipairs(lua_procs) do
   assert_true(p.name:lower():match("lua") ~= nil, "by_name matches contain the name")
