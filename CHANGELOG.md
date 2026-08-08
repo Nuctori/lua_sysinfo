@@ -30,3 +30,9 @@ Initial release.
 - Pure Rust (sysinfo 0.36), module mode for host Lua 5.4
 - Lua test suite (type/range/invariant checks), `cargo test` integration,
   CI on Linux/macOS/Windows, bench vs native sysinfo
+
+## [0.2.0] - 2026-08-09
+
+- （自上次发布无已完成任务）
+
+v0.2.0：修复进程 cpu_usage 未先刷新 CPU tick 基线导致全零/错误的问题（processes/process_by_pid/process_by_name 先 refresh_cpu_usage），并将 7 个内存 getter 收敛为 1 秒共享快照。
