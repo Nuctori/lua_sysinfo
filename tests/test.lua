@@ -137,6 +137,26 @@ assert_true(#ps > 0, "at least one process")
 assert_eq(ps[0], nil, "processes is 1-based")
 assert_eq(ps[#ps + 1], nil, "processes has no trailing hole")
 
+-- a fresh instance must also give valid process data WITHOUT any prior
+-- cpus() call: process methods refresh CPU usage first (macOS correctness +
+-- core-count normalization), so cpu_usage must stay numeric and in [0,100]
+local s2 = sysinfo.new()
+local ps2 = s2:processes()
+assert_type(ps2, "table", "processes on fresh instance")
+assert_true(#ps2 > 0, "processes on fresh instance non-empty")
+for _, p in ipairs(ps2) do
+  assert_type(p.cpu_usage, "number", "fresh-instance process cpu_usage")
+  assert_true(p.cpu_usage >= 0 and p.cpu_usage <= 100,
+              "fresh-instance process cpu_usage in [0,100]")
+end
+local self2 = s2:process_by_pid(ps2[1].pid)
+-- ps2[1] is an arbitrary process and may exit between the two calls
+if self2 then
+  assert_type(self2.cpu_usage, "number", "fresh-instance by_pid cpu_usage")
+  assert_true(self2.cpu_usage >= 0 and self2.cpu_usage <= 100,
+              "fresh-instance by_pid cpu_usage in [0,100]")
+end
+
 -- every row has the core fields; status is a documented stable string
 local statuses = { idle = true, running = true, sleeping = true, stopped = true,
                    zombie = true, tracing = true, dead = true, wakekill = true,
@@ -150,15 +170,6 @@ for _, p in ipairs(ps) do
   assert_type(p.memory, "number", "process memory")
   assert_type(p.cpu_usage, "number", "process cpu_usage")
   assert_type(p.cmd, "table", "process cmd table")
-end
-
--- pid round-trip against a stable target: the current process found via
--- by_name (it cannot exit mid-test; ps[1] is an arbitrary process and
--- could exit between queries)
-if self_proc then
-  local round = s:process_by_pid(self_proc.pid)
-  assert_type(round, "table", "process_by_pid returns a table")
-  assert_eq(round.pid, self_proc.pid, "process_by_pid round-trip")
 end
 
 -- nonexistent pid -> nil (0xFFFFFF is above any real pid on all platforms)
@@ -176,6 +187,11 @@ end
 local self_proc = lua_procs[1]
 if self_proc then
   assert_true(#self_proc.cmd > 0, "current process cmd is non-empty")
+  -- pid round-trip against a stable target: the current process (cannot exit
+  -- mid-test; ps[1] is an arbitrary process and could exit between queries)
+  local round = s:process_by_pid(self_proc.pid)
+  assert_type(round, "table", "process_by_pid returns a table")
+  assert_eq(round.pid, self_proc.pid, "process_by_pid round-trip")
 end
 -- no match -> empty list
 assert_eq(#s:process_by_name("zz_nonexistent_zz_xyz"), 0, "by_name no match is empty")

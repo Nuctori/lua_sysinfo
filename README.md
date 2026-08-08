@@ -62,10 +62,17 @@ s:process_by_name(name)       -- partial-match list
 
 ## Refresh semantics (important)
 
-- **Memory / CPU**: refreshed on every call — cheap (single files/syscalls).
+- **Memory**: the 7 getters (`total_memory`/`used_memory`/`free_memory`/
+  `available_memory`, `total_swap`/`used_swap`/`free_swap`) share one cached
+  snapshot — refreshed at most once per second, so a full memory read costs 1
+  system call instead of 7. Values may be up to 1s stale.
+- **CPU**: refreshed on every call — cheap (single files/syscalls).
 - **Processes**: refreshed on every call — **O(#processes) file I/O**. Call
   `processes()`/`process_by_name()` at ≥1s intervals in monitoring loops;
-  prefer `process_by_pid` for single lookups.
+  prefer `process_by_pid` for single lookups. Each process call also refreshes
+  CPU usage first — sysinfo computes per-process `cpu_usage` against the CPU
+  tick baseline (required on macOS) and the [0,100] normalization divides by
+  the core count, so a missing CPU refresh zeroes out every `cpu_usage`.
 - **Disks**: re-enumerated per call (no persistent state).
 - **Network counters**: kept across calls on the instance — `received`/
   `transmitted` are deltas since the previous `networks()` call (0 on the

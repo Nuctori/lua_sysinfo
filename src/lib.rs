@@ -4,18 +4,53 @@
 //! Module mode: links the host Lua (never vendored), so the module can be
 //! `require`d from any Lua 5.4 process.
 //!
-//! Refresh semantics: memory/CPU queries refresh on every call (cheap);
-//! process queries refresh on every call too but that is O(#processes) file
+//! Refresh semantics: the 7 memory getters (total/used/free/available memory,
+//! total/used/free swap) share one cached snapshot — `refresh_memory()` runs
+//! at most once per second, so reading the whole set costs 1 system call
+//! instead of 7. CPU queries refresh on every call (cheap); process queries
+//! refresh on every call too but that is O(#processes) file
 //! I/O — call `processes()`/`process_by_name()` sparingly (>=1s intervals).
+//! Process methods also refresh CPU usage first: sysinfo computes per-process
+//! CPU usage against the CPU tick baseline (required on macOS), and the
+//! [0,100] normalization divides by the core count, so a missing CPU refresh
+//! would zero out every `cpu_usage` value.
 //! Network counters are kept across calls so deltas are meaningful.
 
 use mlua::prelude::*;
 use std::ffi::OsStr;
+use std::time::{Duration, Instant};
 use sysinfo::{Disks, Networks, ProcessesToUpdate, ProcessRefreshKind, System};
+
+/// Memory values are refreshed at most once per window. A 1s window keeps
+/// monitoring loops current while collapsing the 7 memory getters into a
+/// single OS query.
+const MEMORY_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 struct LuaSysInfo {
     sys: System,
     networks: Networks,
+    /// Monotonic timestamp of the last explicit `sys.refresh_memory()`.
+    /// `None` until the first memory getter runs, so the first read always
+    /// hits the OS instead of returning uninitialized data.
+    last_memory_refresh: Option<Instant>,
+}
+
+impl LuaSysInfo {
+    /// Lazily refresh memory, at most once per `MEMORY_REFRESH_INTERVAL`.
+    ///
+    /// All 7 memory getters share this single refresh: reading the full
+    /// memory set costs 1 system call instead of 7 (one `/proc/meminfo` read
+    /// on Linux, one sysctl / GlobalMemoryStatusEx batch on macOS/Windows).
+    fn ensure_memory_fresh(&mut self) {
+        let expired = match self.last_memory_refresh {
+            Some(t) => t.elapsed() >= MEMORY_REFRESH_INTERVAL,
+            None => true,
+        };
+        if expired {
+            self.sys.refresh_memory();
+            self.last_memory_refresh = Some(Instant::now());
+        }
+    }
 }
 
 impl mlua::UserData for LuaSysInfo {
@@ -23,31 +58,31 @@ impl mlua::UserData for LuaSysInfo {
         // -- memory ---------------------------------------------------------
 
         methods.add_method_mut("total_memory", |_, this, ()| {
-            this.sys.refresh_memory();
+            this.ensure_memory_fresh();
             Ok(this.sys.total_memory())
         });
         methods.add_method_mut("used_memory", |_, this, ()| {
-            this.sys.refresh_memory();
+            this.ensure_memory_fresh();
             Ok(this.sys.used_memory())
         });
         methods.add_method_mut("free_memory", |_, this, ()| {
-            this.sys.refresh_memory();
+            this.ensure_memory_fresh();
             Ok(this.sys.free_memory())
         });
         methods.add_method_mut("available_memory", |_, this, ()| {
-            this.sys.refresh_memory();
+            this.ensure_memory_fresh();
             Ok(this.sys.available_memory())
         });
         methods.add_method_mut("total_swap", |_, this, ()| {
-            this.sys.refresh_memory();
+            this.ensure_memory_fresh();
             Ok(this.sys.total_swap())
         });
         methods.add_method_mut("used_swap", |_, this, ()| {
-            this.sys.refresh_memory();
+            this.ensure_memory_fresh();
             Ok(this.sys.used_swap())
         });
         methods.add_method_mut("free_swap", |_, this, ()| {
-            this.sys.refresh_memory();
+            this.ensure_memory_fresh();
             Ok(this.sys.free_swap())
         });
 
@@ -112,6 +147,10 @@ impl mlua::UserData for LuaSysInfo {
         // -- processes ------------------------------------------------------
 
         methods.add_method_mut("processes", |lua, this, ()| {
+            // CPU first: per-process cpu_usage is computed against the CPU tick
+            // baseline (macOS) and normalized by cpus().len(), so a process
+            // query on a fresh instance must refresh CPUs or every value is 0.
+            this.sys.refresh_cpu_usage();
             this.sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,
@@ -130,6 +169,9 @@ impl mlua::UserData for LuaSysInfo {
             Ok(arr)
         });
         methods.add_method_mut("process_by_pid", |lua, this, pid: u32| {
+            // See `processes`: CPU baseline + core count required for a correct
+            // per-process cpu_usage (macOS computes it against CPU tick deltas).
+            this.sys.refresh_cpu_usage();
             this.sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,
@@ -146,6 +188,9 @@ impl mlua::UserData for LuaSysInfo {
             }
         });
         methods.add_method_mut("process_by_name", |lua, this, name: String| {
+            // See `processes`: CPU baseline + core count required for a correct
+            // per-process cpu_usage (macOS computes it against CPU tick deltas).
+            this.sys.refresh_cpu_usage();
             this.sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,
@@ -226,6 +271,7 @@ fn lua_sysinfo(lua: &Lua) -> LuaResult<LuaTable> {
         lua.create_userdata(LuaSysInfo {
             sys: System::new(),
             networks: Networks::new_with_refreshed_list(),
+            last_memory_refresh: None,
         })
     })?;
     exports.set("new", new)?;

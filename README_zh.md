@@ -59,8 +59,11 @@ s:process_by_name(name)       -- 按名部分匹配列表
 
 ## 刷新语义（重要）
 
-- **内存 / CPU**：每次调用刷新——开销小（单文件/单 syscall）。
-- **进程**：每次调用刷新——**O(进程数) 文件 IO**。监控循环里 `processes()`/`process_by_name()` 建议 ≥1 秒间隔；单查用 `process_by_pid`。
+- **内存**：7 个 getter（`total_memory`/`used_memory`/`free_memory`/
+  `available_memory`，`total_swap`/`used_swap`/`free_swap`）共享同一份缓存快照
+  ——每秒最多刷新一次，读完整套内存数据只需 1 次系统调用而非 7 次。数值可能滞后最多 1 秒。
+- **CPU**：每次调用刷新——开销小（单文件/单 syscall）。
+- **进程**：每次调用刷新——**O(进程数) 文件 IO**。监控循环里 `processes()`/`process_by_name()` 建议 ≥1 秒间隔；单查用 `process_by_pid`。每次进程查询都会先刷新 CPU——sysinfo 按 CPU tick 基线计算进程 `cpu_usage`（macOS 必需），且 [0,100] 归一化要除以核心数，缺少 CPU 刷新会导致所有 `cpu_usage` 归零。
 - **磁盘**：每次重新枚举（无持久状态）。
 - **网络计数器**：实例上跨调用保持——`received`/`transmitted` 是距上次 `networks()` 调用的增量（首次调用为 0）；`total_*` 是累计值。
 - `cpu_usage()` 进程启动后**首次调用返回 100**（无前值算差值）——sysinfo 已知行为，首读忽略。进程 `cpu_usage` 同理首次查询为 0（无基线），且已归一化到 [0, 100]（sysinfo 在 Linux 上报告上限为 核数×100）。

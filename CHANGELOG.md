@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.2.0] - 2026-08-09
+### Fixed
+
+- Process methods (`processes`, `process_by_pid`, `process_by_name`) now
+  refresh CPU usage first: per-process `cpu_usage` is computed against the
+  CPU tick baseline (required on macOS) and normalized by the core count, so
+  querying a fresh instance without a prior `cpus()` call returned all-zero
+  (or wrong) `cpu_usage` values.
+
+### Changed
+
+- Memory getters (`total_memory`/`used_memory`/`free_memory`/
+  `available_memory`/`total_swap`/`used_swap`/`free_swap`) now share one
+  cached snapshot refreshed at most once per second — reading the whole
+  memory set costs 1 OS query instead of one `refresh_memory()` per getter
+  call (7 system calls per monitoring loop).
+
 ## [0.1.0] - 2025-08-08
 
 Initial release.
