@@ -3,7 +3,7 @@ name = "lua_sysinfo"
 version = "0.1.0"
 edition = "2021"
 description = "Lua bindings for sysinfo (cross-platform system information)"
-license = "MIT"
+license-file = "LICENSE"
 repository = "https://github.com/Nuctori/lua_sysinfo"
 
 [lib]

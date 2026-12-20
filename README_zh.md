@@ -95,4 +95,4 @@ s:process_by_name(name)       -- 按名部分匹配列表
 
 ## License
 
-MIT
+MITNC-1.0

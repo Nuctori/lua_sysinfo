@@ -9,7 +9,7 @@ description = {
              "frequency, count), memory & swap, disks, networks, load average " ..
              "and processes (by pid/name/full list). Works on Linux, macOS and " ..
              "Windows from a single API.",
-  license = "MIT",
+  license = "LicenseRef-MITNC-1.0",
   homepage = "https://github.com/Nuctori/lua_sysinfo",
 }
 dependencies = {
